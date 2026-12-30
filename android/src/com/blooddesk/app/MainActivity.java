@@ -162,6 +162,7 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
     private GamePadOverlayView gamePadOverlay;
     private RadialMenuView radialMenu;
     private ImageButton bloodOrb;
+    private TextView monitorBtn;
     private LinearLayout telemetryPill;
     private View telemetryDot;
     private TextView telemetryText;
@@ -192,6 +193,11 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
     private boolean audioEnabled = false;
     private int remoteMonitorCount = 1;
     private int remoteActiveMonitor = 0;
+    private boolean monitorSwitchPending = false;
+    private final Runnable unlockMonitorBtnTask = () -> {
+        monitorSwitchPending = false;
+        if (monitorBtn != null) monitorBtn.setEnabled(true);
+    };
     private AudioTrack audioTrack;
     private int qualityPreset = BdkClient.QUALITY_4G;
     private DeviceStore.SavedDevice activeDevice;
@@ -329,6 +335,22 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
             if (lp.topMargin != safeTop) {
                 lp.topMargin = safeTop;
                 telemetryPill.setLayoutParams(lp);
+            }
+        }
+        int orbTop = Math.max(dp(58), insetTopPx + dp(48));
+        if (bloodOrb != null) {
+            FrameLayout.LayoutParams olp = (FrameLayout.LayoutParams) bloodOrb.getLayoutParams();
+            if (olp.topMargin != orbTop) {
+                olp.topMargin = orbTop;
+                bloodOrb.setLayoutParams(olp);
+            }
+        }
+        if (monitorBtn != null) {
+            FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) monitorBtn.getLayoutParams();
+            int monTop = orbTop + dp(5);
+            if (mlp.topMargin != monTop) {
+                mlp.topMargin = monTop;
+                monitorBtn.setLayoutParams(mlp);
             }
         }
     }
@@ -839,6 +861,34 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
         orbLp.setMargins(0, dp(58), dp(12), 0);
         root.addView(bloodOrb, orbLp);
 
+        // 6b. One-tap monitor cycle (hidden until the host reports 2+ displays)
+        monitorBtn = new TextView(this);
+        monitorBtn.setText("Mon 1/1");
+        monitorBtn.setTextColor(COL_TEXT);
+        monitorBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        monitorBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        monitorBtn.setGravity(Gravity.CENTER_VERTICAL);
+        monitorBtn.setPadding(dp(10), dp(8), dp(12), dp(8));
+        monitorBtn.setCompoundDrawablePadding(dp(6));
+        Drawable monIcon = getDrawable(R.drawable.ic_display);
+        if (monIcon != null) {
+            monIcon = monIcon.mutate();
+            monIcon.setTint(COL_TEXT);
+            monitorBtn.setCompoundDrawablesWithIntrinsicBounds(monIcon, null, null, null);
+        }
+        monitorBtn.setBackground(rippleBox(Color.argb(215, 14, 15, 22), COL_CRIMSON, dp(18)));
+        monitorBtn.setElevation(dp(6));
+        monitorBtn.setVisibility(View.GONE);
+        monitorBtn.setContentDescription(I18n.t("Cambiar monitor", "Switch monitor"));
+        monitorBtn.setOnClickListener(v -> {
+            haptic(v);
+            requestNextMonitor();
+        });
+        FrameLayout.LayoutParams monLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, dp(36), Gravity.TOP | Gravity.END);
+        monLp.setMargins(0, dp(63), dp(66), 0);
+        root.addView(monitorBtn, monLp);
+
         // 7. CS:GO-Style 6-Wedge Radial Command Wheel (full-screen overlay when active)
         radialMenu = new RadialMenuView(this, this);
         radialMenu.setHapticsEnabled(prefs.haptics);
@@ -1023,7 +1073,7 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
             client.setAudioEnabled(audioEnabled);
             announce(audioEnabled ? "Audio ON" : "Audio OFF");
         } else if ("NEXT_MON".equals(id)) {
-            client.switchMonitor(255);
+            requestNextMonitor();
         } else if ("SEND_FILE".equals(id)) {
             launchFileUploadPicker();
         } else if ("CLIP_SEND".equals(id)) {
@@ -1186,6 +1236,7 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
 
         syncGamePadVisibility();
         if (bloodOrb != null) bloodOrb.setVisibility(View.GONE);
+        if (monitorBtn != null) monitorBtn.setVisibility(View.GONE);
         syncKeyHelpBarVisibility();
 
         hiddenImeInput.requestFocus();
@@ -1204,6 +1255,7 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
         hiddenImeInput.clearFocus();
         surfaceView.requestFocus();
         if (bloodOrb != null) { bloodOrb.setVisibility(View.VISIBLE); wakeBloodOrb(); }
+        syncMonitorButton();
         syncGamePadVisibility();
         syncKeyHelpBarVisibility();
         if (sessionScreen.getVisibility() == View.VISIBLE) {
@@ -1852,6 +1904,10 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
             syncInputModeUi();
             syncGamePadVisibility();
             if (radialMenu != null) radialMenu.close();
+            monitorSwitchPending = false;
+            uiHandler.removeCallbacks(unlockMonitorBtnTask);
+            if (monitorBtn != null) monitorBtn.setEnabled(true);
+            syncMonitorButton();
             if (bloodOrb != null) { bloodOrb.setVisibility(View.VISIBLE); wakeBloodOrb(); }
             setImmersiveMode(true);
             applySessionSafeInsets();
@@ -1909,8 +1965,18 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
 
     @Override
     public void onMonitorInfo(final int count, final int active) {
-        remoteMonitorCount = Math.max(1, count);
-        remoteActiveMonitor = Math.max(0, active);
+        runOnUiThread(() -> {
+            boolean wasPending = monitorSwitchPending;
+            remoteMonitorCount = Math.max(1, count);
+            remoteActiveMonitor = Math.max(0, Math.min(active, remoteMonitorCount - 1));
+            uiHandler.removeCallbacks(unlockMonitorBtnTask);
+            monitorSwitchPending = false;
+            if (monitorBtn != null) monitorBtn.setEnabled(true);
+            syncMonitorButton();
+            if (wasPending && remoteMonitorCount > 1) {
+                announce("Mon " + (remoteActiveMonitor + 1) + "/" + remoteMonitorCount);
+            }
+        });
     }
 
     @Override
@@ -1986,6 +2052,14 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
     private void disconnectToHome(String msg) {
         activeDevice = null;
         audioEnabled = false;
+        remoteMonitorCount = 1;
+        remoteActiveMonitor = 0;
+        monitorSwitchPending = false;
+        uiHandler.removeCallbacks(unlockMonitorBtnTask);
+        if (monitorBtn != null) {
+            monitorBtn.setEnabled(true);
+            monitorBtn.setVisibility(View.GONE);
+        }
         stopAudioTrack();
         if (radialMenu != null) radialMenu.close();
         if (gamePadOverlay != null) { gamePadOverlay.releaseAll(); gamePadOverlay.setVisibility(View.GONE); }
@@ -2006,6 +2080,32 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
     private void showHomeError(String msg) {
         homeStatus.setText(msg);
         homeStatus.setVisibility(View.VISIBLE);
+    }
+
+    private void requestNextMonitor() {
+        if (client == null || !client.isConnected() || remoteMonitorCount <= 1) return;
+        if (monitorSwitchPending) return;
+        monitorSwitchPending = true;
+        if (monitorBtn != null) monitorBtn.setEnabled(false);
+        client.switchMonitor(255);
+        announce(I18n.t("Cambiando monitor…", "Switching monitor…"));
+        uiHandler.removeCallbacks(unlockMonitorBtnTask);
+        uiHandler.postDelayed(unlockMonitorBtnTask, 1500L);
+    }
+
+    private void syncMonitorButton() {
+        if (monitorBtn == null) return;
+        boolean show = remoteMonitorCount > 1
+                && sessionScreen != null
+                && sessionScreen.getVisibility() == View.VISIBLE
+                && !softKeyboardOpen;
+        monitorBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        String label = "Mon " + (remoteActiveMonitor + 1) + "/" + remoteMonitorCount;
+        monitorBtn.setText(label);
+        monitorBtn.setContentDescription(I18n.t(
+                "Monitor " + (remoteActiveMonitor + 1) + " de " + remoteMonitorCount + ". Toca para cambiar.",
+                "Monitor " + (remoteActiveMonitor + 1) + " of " + remoteMonitorCount + ". Tap to switch."));
     }
 
     private void announce(String msg) {
