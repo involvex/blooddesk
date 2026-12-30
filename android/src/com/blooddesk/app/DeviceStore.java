@@ -117,6 +117,6 @@ public final class DeviceStore {
 
     private static String sanitize(String s) {
         if (s == null) return "";
-        return s.replace('\t', ' ').replace('\n', ' ').trim();
+        return s.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim();
     }
 }

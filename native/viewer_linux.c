@@ -15,6 +15,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -698,6 +699,19 @@ static int lv_ws_send_frame(LvConn *c, uint8_t opcode, const uint8_t *pl, size_t
     return rc;
 }
 
+static int lv_connect_timeout(int fd, const struct sockaddr *sa, socklen_t len, int ms) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return -1;
+    int rc = connect(fd, sa, len);
+    if (rc != 0 && errno == EINPROGRESS) {
+        struct pollfd pf = { fd, POLLOUT, 0 };
+        int err = 0; socklen_t el = sizeof(err);
+        rc = (poll(&pf, 1, ms) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) ? 0 : -1;
+    }
+    if (rc == 0 && fcntl(fd, F_SETFL, fl) < 0) rc = -1;
+    return rc;
+}
+
 static int lv_ws_connect(LvConn *c, const LvTarget *t) {
     memset(c, 0, sizeof(*c));
     c->fd = -1;
@@ -711,7 +725,7 @@ static int lv_ws_connect(LvConn *c, const LvTarget *t) {
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        if (lv_connect_timeout(fd, ai->ai_addr, ai->ai_addrlen, 5000) == 0) break;
         close(fd); fd = -1;
     }
     freeaddrinfo(res);
@@ -719,6 +733,9 @@ static int lv_ws_connect(LvConn *c, const LvTarget *t) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     c->fd = fd;
+    // A host that accepts but never answers must not block the window forever.
+    struct timeval hs_tv = { 5, 0 }, no_tv = { 0, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &hs_tv, sizeof(hs_tv));
 
     if (t->tls) {
         if (!g_ossl.fTlsMethod || !g_ossl.fSslCtxNew || !g_ossl.fSslNew || !g_ossl.fSslConn) return -3;
@@ -746,7 +763,9 @@ static int lv_ws_connect(LvConn *c, const LvTarget *t) {
         if (hp >= 4 && memcmp(hdr + hp - 4, "\r\n\r\n", 4) == 0) break;
     }
     hdr[hp] = '\0';
-    return strstr(hdr, "101") ? 0 : -9;
+    if (!strstr(hdr, "101")) return -9;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &no_tv, sizeof(no_tv));
+    return 0;
 }
 
 // Minimal X11 dynamic ABI (zero libX11-dev compile-time dependency!)
@@ -941,6 +960,8 @@ static uint16_t keysym_to_vk(unsigned long ks) {
         case 0xFF9F: return 0x2E; // KP_Delete
         case 0xFF67: return 0x5D; // Menu (VK_APPS)
         case 0xFF7F: return 0x90; // Num_Lock
+        case 0xFFE5: return 0x14; // Caps_Lock
+        case 0xFFAC: return 0x6E; // KP_Separator (decimal key of some layouts)
         case 0xFFAA: return 0x6A; // KP_Multiply
         case 0xFFAB: return 0x6B; // KP_Add
         case 0xFFAD: return 0x6D; // KP_Subtract
@@ -1254,6 +1275,7 @@ int32_t bd_viewer_run(const uint8_t *target, size_t target_len, const uint8_t *p
 
     int grabbed = 0, fullscr = 0, ever_authed = 0, exit_code = 0;
     int backoff_ms = 1000;
+    uint8_t held[256] = {0}; // keys the host still sees as pressed
     uint8_t *disp_buf = NULL;
     uint32_t disp_w = 0, disp_h = 0;
     uint8_t *scaled_buf = NULL;
@@ -1364,12 +1386,22 @@ int32_t bd_viewer_run(const uint8_t *target, size_t target_len, const uint8_t *p
                 } else if (ev.type == 9 && ev.xfocus.mode != 1 && ev.xfocus.mode != 2 &&
                            fGrab && !grabbed && smoke_ms == 0) { // FocusIn (skip NotifyGrab/NotifyUngrab)
                     if (fGrab(dpy, win, 1, 1, 1, 0) == 0) grabbed = 1;
-                } else if (ev.type == 10 && ev.xfocus.mode != 1 && ev.xfocus.mode != 2 &&
-                           fUngrab && grabbed) { // FocusOut (skip NotifyGrab/NotifyUngrab)
-                    fUngrab(dpy, 0); grabbed = 0;
+                } else if (ev.type == 10 && ev.xfocus.mode != 1 && ev.xfocus.mode != 2) { // FocusOut (skip NotifyGrab/NotifyUngrab)
+                    if (grabbed && fUngrab) { fUngrab(dpy, 0); grabbed = 0; }
+                    // The release of a key held now goes to another window, so release it on the host here.
+                    for (int vk = 1; vk < 256; vk++) {
+                        if (!held[vk]) continue;
+                        held[vk] = 0;
+                        uint8_t kb[6] = {0}; lv_put16(kb, (uint16_t)vk);
+                        if (app.authed) lv_send_bdk(&app, LV_KIND_KEY_EVENT, 0, kb, 6);
+                    }
                 } else if ((ev.type == 2 || ev.type == 3) && fKeysym && app.authed) {
                     int down = (ev.type == 2);
                     unsigned long ks = fKeysym(&ev.xkey, 0);
+                    if (ev.xkey.state & 16) { // Num Lock is on: the second keysym of a keypad key is the digit
+                        unsigned long kp = fKeysym(&ev.xkey, 1);
+                        if (kp >= 0xFFAA && kp <= 0xFFB9) ks = kp;
+                    }
                     int ctrl = (ev.xkey.state & 4) != 0, alt = (ev.xkey.state & 8) != 0;
                     if (down && ks == 0xFFC8 && wm_state && wm_fs && fSendEv) { // F11 fullscreen toggle
                         fullscr = !fullscr;
@@ -1384,6 +1416,7 @@ int32_t bd_viewer_run(const uint8_t *target, size_t target_len, const uint8_t *p
                         uint16_t vk = keysym_to_vk(ks);
                         if (vk) {
                             uint8_t kb[6]; lv_put16(kb, vk); lv_put16(kb + 2, 0); kb[4] = down ? 1 : 0; kb[5] = 0;
+                            held[vk & 255] = (uint8_t)down;
                             lv_send_bdk(&app, LV_KIND_KEY_EVENT, 0, kb, 6);
                         }
                     }
@@ -1489,6 +1522,7 @@ int32_t bd_viewer_run(const uint8_t *target, size_t target_len, const uint8_t *p
         if (app.conn.fd >= 0) shutdown(app.conn.fd, SHUT_RDWR);
         pthread_join(rx_tid, NULL);
         lv_conn_close(&app.conn);
+        memset(held, 0, sizeof(held)); // the host releases held keys when a session ends
 
         if (__atomic_load_n(&app.auth_rejected, __ATOMIC_ACQUIRE)) {
             snprintf(title, sizeof(title), "BloodDesk — %s · %s", app.tgt.host, app.auth_err);

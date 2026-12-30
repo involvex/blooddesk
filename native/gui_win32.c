@@ -49,13 +49,15 @@
 
 #define ID_EDIT_REMOTE  1001
 #define ID_EDIT_PASS    1002
+#define ID_EDIT_RENAME  1003
 #define ID_TIMER_POLL   2001
+#define MAX_RECENTS     64
 #define WM_CF_READY     (WM_USER + 1)
 #define WM_WAN_LIVE     (WM_USER + 2)
 #define WM_UPD_READY    (WM_USER + 3)
 #define WM_UPD_DONE     (WM_USER + 4)
 
-#define BD_CUR_VERSION  "3.4.9"
+#define BD_CUR_VERSION  "3.4.10"
 #define BD_REPO_SLUG    "Dafenxz0/blooddesk"
 
 // ==================== 8-LANGUAGE I18N TABLE (ES, EN, FR, DE, PT, IT, JA, ZH) ====================
@@ -103,6 +105,8 @@ typedef struct {
     const char *t_auto_off;
     const char *t_fps_set;
     const char *remote_pc;
+    const char *rename_ph;
+    const char *t_name_saved;
     const char *upd_btn;
     const char *upd_busy;
     const char *t_upd_fail;
@@ -121,6 +125,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Código Tailscale copiado", "Pega un código de acceso", "Abriendo sesión...",
       "Contraseña fija guardada", "Contraseña fija eliminada", "Mínimo 4 caracteres",
       "Inicio con Windows activado", "Inicio con Windows desactivado", "Modo %d FPS activado", "PC Remoto",
+      "Ej: PC de Dafenx", "Nombre guardado",
       "Actualizar %s", "Actualizando...", "Abriendo página de descarga..." },
     // 1: English
     { "EN", "In session", "Online · 4G", "Tailscale P2P", "Starting...", "Ready · Wi-Fi",
@@ -134,6 +139,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Tailscale code copied", "Paste an access code", "Opening session...",
       "Unattended password saved", "Unattended password cleared", "Minimum 4 characters",
       "Auto-start enabled", "Auto-start disabled", "%d FPS mode active", "Remote PC",
+      "e.g. Dafenx's PC", "Name saved",
       "Update %s", "Updating...", "Opening release page..." },
     // 2: Français
     { "FR", "En session", "En ligne · 4G", "Tailscale P2P", "Connexion...", "Prêt",
@@ -147,6 +153,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Code Tailscale copié", "Collez un code d'accès", "Ouverture...",
       "Mot de passe enregistré", "Mot de passe supprimé", "4 caractères minimum",
       "Démarrage auto activé", "Démarrage auto désactivé", "Mode %d FPS actif", "PC Distant",
+      "ex. PC de Dafenx", "Nom enregistré",
       "MàJ %s", "Mise à jour...", "Ouverture de la page..." },
     // 3: Deutsch
     { "DE", "Verbunden", "Online · 4G", "Tailscale P2P", "Verbinde...", "Bereit",
@@ -160,6 +167,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Tailscale-Code kopiert", "Zugangscode einfügen", "Sitzung wird geöffnet...",
       "Passwort gespeichert", "Passwort entfernt", "Mindestens 4 Zeichen",
       "Autostart aktiviert", "Autostart deaktiviert", "%d-FPS-Modus aktiv", "Remote-PC",
+      "z. B. Dafenx' PC", "Name gespeichert",
       "Update %s", "Lade Update...", "Öffne Downloadseite..." },
     // 4: Português
     { "PT", "Em sessão", "Online · 4G", "Tailscale P2P", "Conectando...", "Pronto",
@@ -173,6 +181,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Código Tailscale copiado", "Cole um código de acesso", "Abrindo sessão...",
       "Senha permanente salva", "Senha removida", "Mínimo 4 caracteres",
       "Início automático ativado", "Início automático desativado", "Modo %d FPS ativo", "PC Remoto",
+      "Ex: PC do Dafenx", "Nome salvo",
       "Atualizar %s", "Atualizando...", "Abrindo página de download..." },
     // 5: Italiano
     { "IT", "In sessione", "Online · 4G", "Tailscale P2P", "Connessione...", "Pronto",
@@ -186,6 +195,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Codice Tailscale copiato", "Incolla un codice", "Apertura sessione...",
       "Password fissa salvata", "Password rimossa", "Minimo 4 caratteri",
       "Avvio con Windows attivo", "Avvio con Windows disattivo", "Modalità %d FPS attiva", "PC Remoto",
+      "Es: PC di Dafenx", "Nome salvato",
       "Aggiorna %s", "Aggiorno...", "Apertura pagina download..." },
     // 6: 日本語
     { "JA", "接続中", "オンライン · 4G", "Tailscale P2P", "接続中...", "待機中",
@@ -199,6 +209,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Tailscaleコードをコピーしました", "コードを入力してください", "セッションを開いています...",
       "固定パスワードを保存しました", "固定パスワードを削除しました", "4文字以上で入力してください",
       "自動起動を有効にしました", "自動起動を無効にしました", "%d FPS モード有効", "リモートPC",
+      "例: 自宅PC", "名前を保存しました",
       "更新 %s", "更新中...", "リリースページを開きます..." },
     // 7: 中文
     { "ZH", "会话中", "在线 · 4G", "Tailscale 直连", "连接中...", "就绪",
@@ -212,6 +223,7 @@ static const LangPack LANGS[LANG_COUNT] = {
       "Tailscale 码已复制", "请输入访问码", "正在打开会话...",
       "固定密码已保存", "固定密码已清除", "密码至少 4 个字符",
       "已开启开机自启", "已关闭开机自启", "已切换至 %d FPS", "远程电脑",
+      "例如: 朋友的电脑", "名称已保存",
       "更新 %s", "更新中...", "正在打开下载页..." }
 };
 
@@ -296,7 +308,8 @@ typedef enum {
     ACT_COPY_URL,
     ACT_UPDATE,
     ACT_RECENT_BASE = 100,
-    ACT_RECENT_DEL_BASE = 200
+    ACT_RECENT_DEL_BASE = 200,
+    ACT_RECENT_EDIT_BASE = 300
 } ActionId;
 
 typedef struct {
@@ -313,8 +326,10 @@ typedef struct {
     HWND hwnd;
     HWND edit_remote;
     HWND edit_pass;
+    HWND edit_rename;
     WNDPROC orig_remote_proc;
     WNDPROC orig_pass_proc;
+    WNDPROC orig_rename_proc;
     HBRUSH edit_brush;
     HICON app_icon;
     HFONT f_serif, f_serif_it, f_h1, f_h2, f_body, f_small, f_mono, f_mono_sm, f_tiny;
@@ -325,12 +340,12 @@ typedef struct {
     uint32_t *px;
     int w, h;
 
-    HitBox hits[64];
+    HitBox hits[128];
     int hit_count;
     ActionId hover_id;
     ActionId press_id;
     int tracking_mouse;
-    int focus_ctrl; // 0=none, 1=remote, 2=pass
+    int focus_ctrl; // 0=none, 1=remote, 2=pass, 3=rename
     int fast_poll;
 
     int lang;
@@ -371,8 +386,12 @@ typedef struct {
     char cf_line_buf[2048];
     int cf_line_len;
 
-    RecentItem recents[8];
+    RecentItem recents[MAX_RECENTS];
     int recent_count;
+    int recent_scroll;
+    int recent_visible;
+    RECT recents_rc;
+    int edit_recent_idx;
 
     int update_avail;
     int update_busy;
@@ -554,6 +573,15 @@ static void draw_icon_clock(float cx, float cy, float r, uint32_t col) {
     draw_line_aa(cx, cy, cx + r * 0.42f, cy + r * 0.18f, t, col);
 }
 
+static void draw_icon_edit(float cx, float cy, float s, uint32_t col) {
+    float t = 1.25f * g_app.dpi;
+    draw_line_aa(cx - s * 0.36f, cy + s * 0.36f, cx + s * 0.30f, cy - s * 0.30f, t, col);
+    draw_line_aa(cx - s * 0.16f, cy + s * 0.44f, cx + s * 0.44f, cy - s * 0.16f, t, col);
+    draw_line_aa(cx + s * 0.30f, cy - s * 0.30f, cx + s * 0.44f, cy - s * 0.16f, t, col);
+    draw_line_aa(cx - s * 0.36f, cy + s * 0.36f, cx - s * 0.44f, cy + s * 0.44f, t, col);
+    draw_line_aa(cx - s * 0.16f, cy + s * 0.44f, cx - s * 0.44f, cy + s * 0.44f, t, col);
+}
+
 static int measure_text_utf8(const char *utf8, HFONT f) {
     if (!utf8 || !utf8[0]) return 0;
     wchar_t wbuf[256];
@@ -658,14 +686,16 @@ static HICON create_brand_icon(int sz) {
 }
 
 static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc : g_app.orig_remote_proc;
+    WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc
+        : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc : g_app.orig_remote_proc);
     LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
         HDC hdc = GetDC(hwnd);
         if (hdc) {
             RECT rc;
             GetClientRect(hwnd, &rc);
-            const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph : L()->connect_ph;
+            const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
+                : ((hwnd == g_app.edit_rename) ? L()->rename_ph : L()->connect_ph);
             wchar_t wph[128];
             int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
             HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
@@ -680,7 +710,7 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 }
 
 static void add_hit(int x, int y, int rw, int rh, ActionId id) {
-    if (g_app.hit_count >= 64) return;
+    if (g_app.hit_count >= 128) return;
     HitBox *hb = &g_app.hits[g_app.hit_count++];
     hb->rc.left = x; hb->rc.top = y; hb->rc.right = x + rw; hb->rc.bottom = y + rh;
     hb->id = id;
@@ -912,20 +942,42 @@ static void make_salted_pass_hash(const char *password, char out[128]) {
     snprintf(out, 128, "%s:%s", salt, digest);
 }
 
+static void sanitize_label(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    size_t len = strlen(src);
+    while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' || src[len - 1] == '\r' || src[len - 1] == '\n')) len--;
+    size_t out = 0;
+    for (size_t i = 0; i < len && out + 1 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        dst[out++] = (c == '|' || c == '\r' || c == '\n' || c == '\t') ? ' ' : (char)c;
+    }
+    // Never cut inside a multi-byte UTF-8 sequence.
+    if (out > 0 && out < len && (((unsigned char)src[out]) & 0xC0u) == 0x80u) {
+        while (out > 0 && (((unsigned char)dst[out - 1]) & 0xC0u) == 0x80u) out--;
+        if (out > 0 && (((unsigned char)dst[out - 1]) & 0x80u) != 0) out--;
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
 static void load_recents(void) {
     g_app.recent_count = 0;
+    g_app.recent_scroll = 0;
     wchar_t path[MAX_PATH];
     get_data_path_w(L"recent.txt", path);
     FILE *f = _wfopen(path, L"r");
     if (!f) return;
-    char line[256];
-    while (g_app.recent_count < 8 && fgets(line, sizeof(line), f)) {
+    char line[320];
+    while (g_app.recent_count < MAX_RECENTS && fgets(line, sizeof(line), f)) {
         char *nl = strpbrk(line, "\r\n");
         if (nl) *nl = '\0';
         char *bar = strchr(line, '|');
         if (!bar) continue;
         *bar = '\0';
-        snprintf(g_app.recents[g_app.recent_count].label, 64, "%s", line);
+        sanitize_label(g_app.recents[g_app.recent_count].label, 64, line);
         snprintf(g_app.recents[g_app.recent_count].code, 160, "%s", bar + 1);
         g_app.recent_count++;
     }
@@ -938,27 +990,34 @@ static void save_recents(void) {
     FILE *f = _wfopen(path, L"w");
     if (!f) return;
     for (int i = 0; i < g_app.recent_count; i++) {
-        fprintf(f, "%s|%s\n", g_app.recents[i].label, g_app.recents[i].code);
+        char clean[64];
+        sanitize_label(clean, sizeof(clean), g_app.recents[i].label);
+        fprintf(f, "%s|%s\n", clean, g_app.recents[i].code);
     }
     fclose(f);
 }
 
+static void finish_rename_recent(int commit);
+
 static void add_recent(const char *code) {
     if (!code || !code[0]) return;
+    if (g_app.edit_recent_idx >= 0) finish_rename_recent(0);
     for (int i = 0; i < g_app.recent_count; i++) {
         if (strcmp(g_app.recents[i].code, code) == 0) {
             RecentItem tmp = g_app.recents[i];
             memmove(&g_app.recents[1], &g_app.recents[0], (size_t)i * sizeof(RecentItem));
             g_app.recents[0] = tmp;
+            g_app.recent_scroll = 0;
             save_recents();
             return;
         }
     }
-    if (g_app.recent_count == 8) g_app.recent_count = 7;
+    if (g_app.recent_count == MAX_RECENTS) g_app.recent_count = MAX_RECENTS - 1;
     memmove(&g_app.recents[1], &g_app.recents[0], (size_t)g_app.recent_count * sizeof(RecentItem));
     snprintf(g_app.recents[0].label, 64, "%s", L()->remote_pc);
     snprintf(g_app.recents[0].code, 160, "%s", code);
     g_app.recent_count++;
+    g_app.recent_scroll = 0;
     save_recents();
 }
 
@@ -1576,7 +1635,7 @@ static void open_remote_target(const char *raw_in) {
         }
     }
 
-    add_recent(raw_in);
+    add_recent(p);
     // Launch native GPU viewer (`blooddesk view "<url>"`) for <5 ms PC-to-PC latency & global Alt+Tab/Win!
     wchar_t exe[MAX_PATH], wurl[320], cmd[640];
     int launched = 0;
@@ -1618,6 +1677,70 @@ static void ensure_backbuffer(int w, int h) {
     g_app.h = h;
 }
 
+static void layout_rename_control(void) {
+    if (!g_app.edit_rename) return;
+    if (g_app.edit_recent_idx < 0 || g_app.edit_recent_idx >= g_app.recent_count) {
+        ShowWindow(g_app.edit_rename, SW_HIDE);
+        return;
+    }
+    RECT cr;
+    GetClientRect(g_app.hwnd, &cr);
+    int W = cr.right, H = cr.bottom;
+    int sb_w = dp(312);
+    int mx = sb_w + dp(28);
+    int mw = W - mx - dp(28);
+    int cy0 = dp(342);
+    int row_step = dp(50);
+    int vis = (H - dp(20) - cy0) / row_step;
+    if (vis < 1) vis = 1;
+    int row_off = g_app.edit_recent_idx - g_app.recent_scroll;
+    if (row_off < 0 || row_off >= vis) {
+        ShowWindow(g_app.edit_rename, SW_HIDE);
+        return;
+    }
+    int need_sb = (g_app.recent_count > vis);
+    int rw = need_sb ? (mw - dp(10)) : mw;
+    int cy = cy0 + row_off * row_step;
+    int ew = rw - dp(168);
+    if (ew < dp(80)) ew = dp(80);
+    MoveWindow(g_app.edit_rename, mx + dp(12), cy + dp(12), ew, dp(20), TRUE);
+    ShowWindow(g_app.edit_rename, SW_SHOW);
+}
+
+static void begin_rename_recent(int idx) {
+    if (idx < 0 || idx >= g_app.recent_count || !g_app.edit_rename) return;
+    if (g_app.edit_recent_idx >= 0) finish_rename_recent(1);
+    int vis = g_app.recent_visible > 0 ? g_app.recent_visible : 1;
+    if (idx < g_app.recent_scroll) g_app.recent_scroll = idx;
+    else if (idx >= g_app.recent_scroll + vis) g_app.recent_scroll = idx - vis + 1;
+    g_app.edit_recent_idx = idx;
+    wchar_t wlabel[128] = {0};
+    MultiByteToWideChar(CP_UTF8, 0, g_app.recents[idx].label, -1, wlabel, 128);
+    SetWindowTextW(g_app.edit_rename, wlabel);
+    layout_rename_control();
+    SetFocus(g_app.edit_rename);
+    SendMessageW(g_app.edit_rename, EM_SETSEL, 0, -1);
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void finish_rename_recent(int commit) {
+    int idx = g_app.edit_recent_idx;
+    if (idx < 0) return;
+    g_app.edit_recent_idx = -1;
+    if (commit && idx < g_app.recent_count && g_app.edit_rename) {
+        wchar_t wbuf[128] = {0};
+        GetWindowTextW(g_app.edit_rename, wbuf, 128);
+        char utf8[256] = {0}, clean[64] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, utf8, sizeof(utf8), NULL, NULL);
+        sanitize_label(clean, sizeof(clean), utf8);
+        snprintf(g_app.recents[idx].label, 64, "%s", clean[0] ? clean : L()->remote_pc);
+        save_recents();
+        show_toast(L()->t_name_saved);
+    }
+    if (g_app.edit_rename) ShowWindow(g_app.edit_rename, SW_HIDE);
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
 static void layout_edit_controls(void) {
     RECT cr;
     GetClientRect(g_app.hwnd, &cr);
@@ -1639,6 +1762,7 @@ static void layout_edit_controls(void) {
         if (pw < dp(100)) pw = dp(100);
         MoveWindow(g_app.edit_pass, mx + dp(12), dp(212), pw - dp(24), dp(20), TRUE);
     }
+    layout_rename_control();
 }
 
 static void paint_app(HDC hdc) {
@@ -1867,10 +1991,21 @@ static void paint_app(HDC hdc) {
     fill_rect(mx, dp(296), mw, 1, C_BORDER);
 
     int ry = dp(310);
-    draw_text_utf8(lp->recents_title, mx, ry, mw, dp(24), g_app.f_h2, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_text_utf8(lp->recents_title, mx, ry, mw - dp(48), dp(24), g_app.f_h2, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (g_app.recent_count > 0) {
+        char cnt_buf[16];
+        snprintf(cnt_buf, sizeof(cnt_buf), "%d", g_app.recent_count);
+        draw_text_utf8(cnt_buf, mx + mw - dp(48), ry, dp(48), dp(24), g_app.f_mono_sm, C_MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
 
     int cy = dp(342);
+    g_app.recents_rc.left = mx;
+    g_app.recents_rc.top = dp(304);
+    g_app.recents_rc.right = mx + mw;
+    g_app.recents_rc.bottom = H - dp(12);
     if (g_app.recent_count == 0) {
+        g_app.recent_visible = 0;
+        g_app.recent_scroll = 0;
         int well_h = H - cy - dp(24);
         if (well_h > dp(116)) well_h = dp(116);
         if (well_h < dp(68)) well_h = dp(68);
@@ -1879,14 +2014,63 @@ static void paint_app(HDC hdc) {
         draw_text_utf8(lp->recents_empty, mx + dp(16), cy + well_h / 2 + dp(4), mw - dp(32), dp(22),
             g_app.f_small, C_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     } else {
-        for (int i = 0; i < g_app.recent_count && cy + dp(44) <= H - dp(20); i++) {
-            int row_hov = (g_app.hover_id == (ActionId)(ACT_RECENT_BASE + i));
-            fill_round_rect(mx, cy, mw, dp(42), (float)dp(8), row_hov ? C_SURFACE : C_SIDEBAR, row_hov ? C_BORDER_HI : C_BORDER);
-            draw_text_utf8(g_app.recents[i].code, mx + dp(12), cy, mw - dp(148), dp(42), g_app.f_mono_sm, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            add_hit(mx, cy, mw - dp(40), dp(42), (ActionId)(ACT_RECENT_BASE + i));
-            draw_button(mx + mw - dp(124), cy + dp(7), dp(80), dp(28), lp->connect_btn, (ActionId)(ACT_RECENT_BASE + i), row_hov ? 1 : 0, g_app.f_small);
-            draw_button(mx + mw - dp(36), cy + dp(7), dp(28), dp(28), "\xC3\x97", (ActionId)(ACT_RECENT_DEL_BASE + i), 2, g_app.f_body);
-            cy += dp(48);
+        int row_h = dp(44), row_step = dp(50);
+        int vis = (H - dp(20) - cy) / row_step;
+        if (vis < 1) vis = 1;
+        g_app.recent_visible = vis;
+        int max_scroll = g_app.recent_count - vis;
+        if (max_scroll < 0) max_scroll = 0;
+        if (g_app.recent_scroll > max_scroll) g_app.recent_scroll = max_scroll;
+        if (g_app.recent_scroll < 0) g_app.recent_scroll = 0;
+
+        int need_sb = (g_app.recent_count > vis);
+        int rw = need_sb ? (mw - dp(10)) : mw;
+        int cy0 = cy;
+        for (int s = 0; s < vis && (g_app.recent_scroll + s) < g_app.recent_count; s++) {
+            int i = g_app.recent_scroll + s;
+            int editing = (g_app.edit_recent_idx == i);
+            int row_hov = (g_app.hover_id == (ActionId)(ACT_RECENT_BASE + i)
+                        || g_app.hover_id == (ActionId)(ACT_RECENT_EDIT_BASE + i)
+                        || g_app.hover_id == (ActionId)(ACT_RECENT_DEL_BASE + i));
+            uint32_t row_bd = editing ? C_FOCUS : (row_hov ? C_BORDER_HI : C_BORDER);
+            fill_round_rect(mx, cy, rw, row_h, (float)dp(8), (editing || row_hov) ? C_SURFACE : C_SIDEBAR, row_bd);
+
+            int text_w = rw - dp(168);
+            if (text_w < dp(60)) text_w = dp(60);
+            if (!editing) {
+                const char *lbl = g_app.recents[i].label;
+                const char *cd = g_app.recents[i].code;
+                if (lbl[0] && strcmp(lbl, cd) != 0) {
+                    draw_text_utf8(lbl, mx + dp(12), cy + dp(4), text_w, dp(19), g_app.f_body, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    draw_text_utf8(cd, mx + dp(12), cy + dp(22), text_w, dp(17), g_app.f_mono_sm, C_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                } else {
+                    draw_text_utf8(cd, mx + dp(12), cy, text_w, row_h, g_app.f_mono_sm, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+                add_hit(mx, cy, rw - dp(72), row_h, (ActionId)(ACT_RECENT_BASE + i));
+            }
+
+            draw_button(mx + rw - dp(148), cy + dp(8), dp(76), dp(28), lp->connect_btn, (ActionId)(ACT_RECENT_BASE + i), row_hov && !editing ? 1 : 0, g_app.f_small);
+
+            int ex = mx + rw - dp(66), ey = cy + dp(8);
+            int ehov = (g_app.hover_id == (ActionId)(ACT_RECENT_EDIT_BASE + i));
+            int eprs = (g_app.press_id == (ActionId)(ACT_RECENT_EDIT_BASE + i));
+            fill_round_rect(ex, ey, dp(28), dp(28), (float)dp(8),
+                editing ? C_SURFACE_HI : (eprs ? C_SURFACE_HI : (ehov ? C_SURFACE : C_SIDEBAR)),
+                (editing || ehov) ? C_BORDER_HI : (row_hov ? C_SURFACE : C_SIDEBAR));
+            draw_icon_edit((float)(ex + dp(14)), (float)(ey + dp(14)), (float)dp(11), (editing || ehov) ? C_TEXT : C_SEC);
+            add_hit(ex, ey, dp(28), dp(28), (ActionId)(ACT_RECENT_EDIT_BASE + i));
+
+            draw_button(mx + rw - dp(34), cy + dp(8), dp(28), dp(28), "\xC3\x97", (ActionId)(ACT_RECENT_DEL_BASE + i), 2, g_app.f_body);
+            cy += row_step;
+        }
+        if (need_sb) {
+            int track_h = vis * row_step - (row_step - row_h);
+            int tx = mx + mw - dp(4);
+            fill_round_rect(tx, cy0, dp(4), track_h, (float)dp(2), C_SIDEBAR, C_SIDEBAR);
+            int thumb_h = (track_h * vis) / g_app.recent_count;
+            if (thumb_h < dp(24)) thumb_h = dp(24);
+            int thumb_y = cy0 + ((track_h - thumb_h) * g_app.recent_scroll) / max_scroll;
+            fill_round_rect(tx, thumb_y, dp(4), thumb_h, (float)dp(2), C_BORDER_HI, C_BORDER_HI);
         }
     }
 
@@ -1989,16 +2173,23 @@ static void on_action(ActionId id) {
         HANDLE th = CreateThread(NULL, 0, apply_update_thread, (LPVOID)g_app.hwnd, 0, NULL);
         if (th) CloseHandle(th);
         else g_app.update_busy = 0;
-    } else if (id >= ACT_RECENT_BASE && id < ACT_RECENT_BASE + 8) {
+    } else if (id >= ACT_RECENT_BASE && id < ACT_RECENT_BASE + MAX_RECENTS) {
         int idx = (int)(id - ACT_RECENT_BASE);
         if (idx < g_app.recent_count) open_remote_target(g_app.recents[idx].code);
-    } else if (id >= ACT_RECENT_DEL_BASE && id < ACT_RECENT_DEL_BASE + 8) {
+    } else if (id >= ACT_RECENT_DEL_BASE && id < ACT_RECENT_DEL_BASE + MAX_RECENTS) {
         int idx = (int)(id - ACT_RECENT_DEL_BASE);
+        if (g_app.edit_recent_idx >= 0) finish_rename_recent(0);
         if (idx < g_app.recent_count) {
             memmove(&g_app.recents[idx], &g_app.recents[idx + 1], (size_t)(g_app.recent_count - idx - 1) * sizeof(RecentItem));
             g_app.recent_count--;
+            if (g_app.recent_scroll > 0 && g_app.recent_scroll >= g_app.recent_count) g_app.recent_scroll = g_app.recent_count - 1;
+            if (g_app.recent_scroll < 0) g_app.recent_scroll = 0;
             save_recents();
         }
+    } else if (id >= ACT_RECENT_EDIT_BASE && id < ACT_RECENT_EDIT_BASE + MAX_RECENTS) {
+        int idx = (int)(id - ACT_RECENT_EDIT_BASE);
+        if (g_app.edit_recent_idx == idx) finish_rename_recent(1);
+        else begin_rename_recent(idx);
     }
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
@@ -2036,9 +2227,32 @@ static LRESULT CALLBACK gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_COMMAND: {
             int cid = LOWORD(wp), code = HIWORD(wp);
-            if ((cid == ID_EDIT_REMOTE || cid == ID_EDIT_PASS) && (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
-                g_app.focus_ctrl = (code == EN_SETFOCUS) ? (cid == ID_EDIT_REMOTE ? 1 : 2) : 0;
+            if ((cid == ID_EDIT_REMOTE || cid == ID_EDIT_PASS || cid == ID_EDIT_RENAME) && (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
+                if (code == EN_SETFOCUS) {
+                    g_app.focus_ctrl = (cid == ID_EDIT_REMOTE) ? 1 : ((cid == ID_EDIT_PASS) ? 2 : 3);
+                } else {
+                    if (cid == ID_EDIT_RENAME && g_app.edit_recent_idx >= 0) finish_rename_recent(1);
+                    g_app.focus_ctrl = 0;
+                }
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            if (g_app.recent_count > g_app.recent_visible && g_app.recent_visible > 0) {
+                POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+                ScreenToClient(hwnd, &pt);
+                if (PtInRect(&g_app.recents_rc, pt)) {
+                    if (g_app.edit_recent_idx >= 0) finish_rename_recent(1);
+                    int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                    int max_scroll = g_app.recent_count - g_app.recent_visible;
+                    if (max_scroll < 0) max_scroll = 0;
+                    g_app.recent_scroll += (delta > 0) ? -1 : 1;
+                    if (g_app.recent_scroll < 0) g_app.recent_scroll = 0;
+                    if (g_app.recent_scroll > max_scroll) g_app.recent_scroll = max_scroll;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
             }
             return 0;
         }
@@ -2147,6 +2361,7 @@ int32_t bd_gui_run(int32_t auto_wan) {
     if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
     SetProcessDPIAware();
     memset(&g_app, 0, sizeof(g_app));
+    g_app.edit_recent_idx = -1;
 
     HDC sdc = GetDC(NULL);
     g_app.dpi = sdc ? ((float)GetDeviceCaps(sdc, LOGPIXELSX) / 96.0f) : 1.0f;
@@ -2180,7 +2395,7 @@ int32_t bd_gui_run(int32_t auto_wan) {
     RegisterClassExW(&wc);
 
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    int ww = dp(824), wh = dp(516);
+    int ww = dp(824), wh = dp(640);
     g_app.hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"BloodDesk",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -2227,6 +2442,14 @@ int32_t bd_gui_run(int32_t auto_wan) {
     SendMessageW(g_app.edit_pass, WM_SETFONT, (WPARAM)g_app.f_body, TRUE);
     g_app.orig_pass_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_pass, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
 
+    g_app.edit_rename = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL,
+        0, 0, 180, 20,
+        g_app.hwnd, (HMENU)(INT_PTR)ID_EDIT_RENAME, wc.hInstance, NULL);
+    SendMessageW(g_app.edit_rename, WM_SETFONT, (WPARAM)g_app.f_body, TRUE);
+    g_app.orig_rename_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_rename, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
+
     layout_edit_controls();
     ShowWindow(g_app.hwnd, SW_SHOW);
     UpdateWindow(g_app.hwnd);
@@ -2241,10 +2464,13 @@ int32_t bd_gui_run(int32_t auto_wan) {
             if (m.wParam == VK_RETURN) {
                 if (GetFocus() == g_app.edit_remote) { on_action(ACT_CONNECT); continue; }
                 if (GetFocus() == g_app.edit_pass) { on_action(ACT_SAVE_PASS); continue; }
+                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(1); continue; }
             } else if (m.wParam == VK_TAB) {
+                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(1); continue; }
                 SetFocus(GetFocus() == g_app.edit_remote ? g_app.edit_pass : g_app.edit_remote);
                 continue;
             } else if (m.wParam == VK_ESCAPE) {
+                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(0); SetFocus(g_app.hwnd); continue; }
                 SetFocus(g_app.hwnd);
                 continue;
             }

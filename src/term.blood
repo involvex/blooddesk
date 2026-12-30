@@ -3,7 +3,7 @@ namespace blooddesk.term
 // Personalized obsidian-crimson BloodDesk terminal UI (24-bit ANSI TrueColor + UTF-8).
 // Automatically falls back to clean plain text when stdout is piped or NO_COLOR is set.
 
-pub const VERSION: str = "3.4.9"
+pub const VERSION: str = "3.4.10"
 
 /// Initializes UTF-8 + VT100 TrueColor + custom terminal window title on interactive TTYs.
 /// Returns `true` when ANSI styling is safe to emit.

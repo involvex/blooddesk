@@ -1512,7 +1512,8 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
 
             TextView idTv = new TextView(this);
             String netLabel = d.tls ? "4G" : "Wi-Fi";
-            idTv.setText(netLabel + " · " + formatTimeAgo(d.lastUsedMs));
+            String idPrefix = (!d.id.isEmpty() && !d.id.equals(d.name)) ? (d.id + " · ") : "";
+            idTv.setText(idPrefix + netLabel + " · " + formatTimeAgo(d.lastUsedMs));
             idTv.setTextColor(COL_MUTED);
             idTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             idTv.setSingleLine(true);
@@ -1533,6 +1534,7 @@ public final class MainActivity extends Activity implements BdkClient.Listener,
 
             row.addView(makeVectorIconBtn(R.drawable.ic_more, Color.TRANSPARENT,
                     I18n.t("Opciones", "Options"), v -> showDeviceMenu(d)));
+            row.setOnLongClickListener(v -> { haptic(v); showRenameDialog(d); return true; });
 
             savedListContainer.addView(row);
             if (idx + 1 < list.size()) {

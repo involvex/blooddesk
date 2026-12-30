@@ -201,9 +201,16 @@ priv fn run_cli() -> u8 needs {
             return 2
         }
         return blooddesk.net.probe_peer(server, target_id, relay_key)?
+    } else if cmd == "windows" {
+        if validate_cli_flags(args, [], []) is .Some(err) {
+            std.sys.Stdio.eprintln("[blooddesk] $err")
+            print_usage()?
+            return 2
+        }
+        return run_windows_cli()?
     } else if cmd == "host" {
-        let known = ["--port", "--fps", "--pin", "--password", "--public", "--relay", "--relay-key", "--gui-ipc", "--hdr", "--view-only", "--no-keyboard", "--no-clipboard", "--no-files", "--no-takeover"]
-        let takes_val = ["--port", "--fps", "--pin", "--password", "--public", "--relay", "--relay-key"]
+        let known = ["--port", "--fps", "--pin", "--password", "--public", "--relay", "--relay-key", "--window", "--gui-ipc", "--hdr", "--view-only", "--no-keyboard", "--no-clipboard", "--no-files", "--no-takeover"]
+        let takes_val = ["--port", "--fps", "--pin", "--password", "--public", "--relay", "--relay-key", "--window"]
         if validate_cli_flags(args, known, takes_val) is .Some(err) {
             std.sys.Stdio.eprintln("[blooddesk] $err")
             print_usage()?
@@ -237,6 +244,7 @@ priv fn run_cli() -> u8 needs {
         }
         let password = parse_str_flag(args, "--password", "")
         let public_host = parse_str_flag(args, "--public", "")
+        let window_target = parse_str_flag(args, "--window", "")
         let relay_addr = parse_str_flag(args, "--relay", "")
         let cli_rkey = parse_str_flag(args, "--relay-key", "")
         let relay_key = if !cli_rkey.is_empty() { cli_rkey } else { std.sys.Env.var("BDK_RELAY_KEY") ?? "" }
@@ -283,6 +291,7 @@ priv fn run_cli() -> u8 needs {
             public_host
             relay_addr
             relay_key
+            window_target
             gui_ipc
             allow_hdr
             view_only
@@ -656,6 +665,17 @@ priv fn print_cli_home() needs {
     std.sys.Stdio.write_out(out.view_of())?
 }
 
+priv fn run_windows_cli() -> u8 needs { std.sys.Stdio, blooddesk.platform.DeskPlatform } fails { std.sys.IoError } {
+    let raw = blooddesk.platform.DeskPlatform.list_windows()
+    if raw.is_empty() {
+        std.sys.Stdio.eprintln("[blooddesk] No capturable windows found (window listing is currently Windows-only).")
+        return 1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("HWND\tSIZE\tSTATE\tTITLE\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str(raw).view_of())?
+    0
+}
+
 priv fn print_usage() needs { std.sys.Stdio, blooddesk.platform.DeskPlatform } fails { std.sys.IoError } {
     let ansi = blooddesk.term.init()
     let out = std.bytes.Bytes.with_capacity(4096)
@@ -668,8 +688,11 @@ USAGE:
   blooddesk view <code|url|host:port> [--pin 482917]
       Open the native GPU viewer (Windows D3D11 + Media Foundation / Linux X11 + low-delay H.264, global Alt+Tab/Win, F11 fullscreen).
 
-  blooddesk host [--port 21118] [--pin 482917] [--password SECRET] [--fps 120] [--hdr] [--view-only] [--no-keyboard] [--no-clipboard] [--no-files] [--no-takeover] [--public https://tunnel] [--relay h1:21116,h2:21116] [--relay-key SECRET]
+  blooddesk host [--port 21118] [--pin 482917] [--password SECRET] [--fps 120] [--window <title|hwnd>] [--hdr] [--view-only] [--no-keyboard] [--no-clipboard] [--no-files] [--no-takeover] [--public https://tunnel] [--relay h1:21116,h2:21116] [--relay-key SECRET]
       Start the live desktop host (auto HTTP + TLS 1.3 HTTPS/WSS on the same port) + BloodHTTP + optional self-hosted multi-relay.
+
+  blooddesk windows
+      List open windows on Windows so you can stream a single occluded window with `host --window <title|hwnd>`.
 
   blooddesk status [--json]
       Show human- or machine-readable host status (Device ID, IPs, displays, VDD, SYSTEM service).

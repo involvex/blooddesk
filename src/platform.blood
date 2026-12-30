@@ -114,6 +114,8 @@ extern service NativeHost {
     fn load_password_hash(@ptr mut dst: [u8], cap: u64) -> i32 = "bd_win_load_password_hash"
     fn monitor_count() -> i32 = "bd_win_monitor_count"
     fn set_monitor(idx: i32) -> i32 = "bd_win_set_monitor"
+    fn list_windows(@ptr mut dst: [u8], cap: u64) -> i32 = "bd_win_list_windows"
+    fn set_window(@ptr q: [u8], q_len: u64) -> i32 = "bd_win_set_window"
     fn clipboard_seq() -> u32 = "bd_win_clipboard_seq"
     fn file_write_chunk(
         @ptr name: [u8],
@@ -202,6 +204,8 @@ pub service DeskPlatform {
     fn load_password_hash() -> str
     fn monitor_count() -> u8
     fn set_monitor(idx: u8) -> u8
+    fn list_windows() -> str
+    fn set_window(query: str) -> i32
     fn clipboard_seq() -> u32
     fn file_write_chunk(filename: str, offset: u64, data: [u8]) -> i32
     fn file_read_chunk(filename: str, offset: u64, mut out_buf: Vec<u8>) -> i32
@@ -251,6 +255,7 @@ pub layer DeskPlatform.Live: DeskPlatform needs { NativeHost } {
         }
         let rc = NativeHost.capture_rgba(mut dst.items.slice_mut(0, need), need, mut w, mut h)
         if rc < 0 { fail .CaptureFailed { code: rc } }
+        if rc == 0 { return ScreenSize { width: 0, height: 0 } }
         ScreenSize { width: w[0], height: h[0] }
     }
 
@@ -432,6 +437,18 @@ pub layer DeskPlatform.Live: DeskPlatform needs { NativeHost } {
     fn set_monitor(idx: u8) -> u8 {
         let r = NativeHost.set_monitor(idx.to_i32())
         if r < 0 { 0 } else { r.to_u8() }
+    }
+
+    fn list_windows() -> str {
+        let buf: Vec<u8> = Vec.filled<u8>(32_768, 0)
+        let n = NativeHost.list_windows(mut buf.items.slice_mut(0, 32_768), 32_768)
+        if n <= 0 { return "" }
+        std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+    }
+
+    fn set_window(query: str) -> i32 {
+        let qb = std.bytes.of_str(query)
+        NativeHost.set_window(qb.view_of(), qb.len())
     }
 
     fn clipboard_seq() -> u32 {

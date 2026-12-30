@@ -36,8 +36,9 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq libpipewire-0.3-dev libsystemd-dev xvfb libx11-6
           export C_INCLUDE_PATH="/usr/include/pipewire-0.3:/usr/include/spa-0.2${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
           blood build --release --opt z --lto full -o blooddesk
-          strings blooddesk | grep -q 'org.freedesktop.portal.ScreenCast' || { echo "ERROR: portal_wayland compiled as stub"; exit 1; }
-          if ldd blooddesk | grep -qE 'pipewire|systemd'; then echo "ERROR: unexpected DT_NEEDED"; ldd blooddesk; exit 1; fi
+          grep -Fqa 'org.freedesktop.portal.ScreenCast' blooddesk || { echo "ERROR: portal_wayland compiled as stub"; exit 1; }
+          LDD_OUT="$(ldd blooddesk)"
+          if printf '%s\n' "$LDD_OUT" | grep -qE 'pipewire|systemd'; then echo "ERROR: unexpected DT_NEEDED"; printf '%s\n' "$LDD_OUT"; exit 1; fi
           bash scripts/build-cli.sh blooddesk-cli
           ./blooddesk-cli
           ./blooddesk-cli status --json

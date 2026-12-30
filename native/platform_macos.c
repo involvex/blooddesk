@@ -758,6 +758,9 @@ int32_t bd_win_set_monitor(int32_t idx) {
     return g_mac_mon_idx;
 }
 
+int32_t bd_win_list_windows(uint8_t *dst, size_t cap) { (void)dst; (void)cap; return -1; }
+int32_t bd_win_set_window(const uint8_t *q, size_t q_len) { (void)q; (void)q_len; return -1; }
+
 int32_t bd_win_screen_size(uint32_t *out_w, uint32_t *out_h) {
     bd_mac_watch_parent();
     CGDirectDisplayID d = active_mac_display();

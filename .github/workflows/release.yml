@@ -50,6 +50,8 @@ jobs:
         shell: bash
         env:
           REL_TAG: ${{ inputs.tag || github.ref_name }}
+          BLOOD_NO_RELR: "1"
+          BLOOD_CPU: "x86-64-v2"
         run: |
           blood pkg update
           blood check --all-errors
@@ -57,8 +59,9 @@ jobs:
           blood test
           export C_INCLUDE_PATH="/usr/include/pipewire-0.3:/usr/include/spa-0.2${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
           blood build --release --opt z --lto full -o blooddesk-linux-x86_64
-          strings blooddesk-linux-x86_64 | grep -q 'org.freedesktop.portal.ScreenCast' || { echo "ERROR: portal_wayland compiled as stub"; exit 1; }
-          if ldd blooddesk-linux-x86_64 | grep -qE 'pipewire|systemd'; then echo "ERROR: unexpected DT_NEEDED"; ldd blooddesk-linux-x86_64; exit 1; fi
+          grep -Fqa 'org.freedesktop.portal.ScreenCast' blooddesk-linux-x86_64 || { echo "ERROR: portal_wayland compiled as stub"; exit 1; }
+          LDD_OUT="$(ldd blooddesk-linux-x86_64)"
+          if printf '%s\n' "$LDD_OUT" | grep -qE 'pipewire|systemd'; then echo "ERROR: unexpected DT_NEEDED"; printf '%s\n' "$LDD_OUT"; exit 1; fi
           bash scripts/build-cli.sh blooddesk-cli-linux-x86_64
           chmod +x blooddesk-linux-x86_64 blooddesk-cli-linux-x86_64
           ldd blooddesk-linux-x86_64 || true
@@ -171,6 +174,8 @@ jobs:
 
       - name: Check, Lint, Test & Build Windows x86_64
         shell: pwsh
+        env:
+          BLOOD_CPU: "x86-64-v2"
         run: |
           $ErrorActionPreference = "Stop"
           blood pkg update
@@ -353,6 +358,8 @@ jobs:
       - name: Link Universal BloodDesk.app, Package DMG & Smoke-Test
         env:
           REL_TAG: ${{ inputs.tag || github.ref_name }}
+          BLOOD_NO_RELR: "1"
+          BLOOD_CPU: "x86-64-v2"
         run: |
           set -euo pipefail
           for arch in arm64 x86_64; do

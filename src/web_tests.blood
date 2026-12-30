@@ -78,6 +78,9 @@ test "http header lookup and embedded viewer html" {
     assert html.contains("e.key.codePointAt(0) > 0x7f")
     // #69: tap-then-touch-and-drag and touchcancel cleanup.
     assert html.contains("tapDragArmed")
+    // Custom per-host device alias persisted in localStorage.
+    assert html.contains("bdk_alias_")
+    assert html.contains("editHostAlias")
     assert html.contains("tapDragging")
     assert html.contains("touchcancel")
     // #71: clipboard UTF-8 byte cap before sending packet 24 or Ctrl+V.

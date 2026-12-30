@@ -30,10 +30,215 @@ static int     g_cached_w = 0;
 static int     g_cached_h = 0;
 static int     g_dpi_init = 0;
 
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002u
+#endif
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
+
 // ---- Multi-monitor registry ----
 static RECT    g_mons[16];
 static int     g_mon_count = 0;
 static int     g_mon_idx   = 0;
+
+extern uint64_t g_bd_win_frame_gen;
+
+// ---- Single-window capture state (occluded windows via PrintWindow PW_RENDERFULLCONTENT) ----
+static HWND     g_target_hwnd        = NULL;
+static int      g_target_w           = 0;
+static int      g_target_h           = 0;
+static int      g_target_min_logged  = 0;
+static int      g_target_gone_logged = 0;
+static uint8_t *g_win_prev           = NULL;
+static size_t   g_win_prev_cap       = 0;
+static uint32_t g_win_prev_w         = 0;
+static uint32_t g_win_prev_h         = 0;
+
+typedef HRESULT (WINAPI *PFN_DwmGetWindowAttribute)(HWND, DWORD, PVOID, DWORD);
+
+static int is_window_cloaked(HWND hwnd) {
+    static PFN_DwmGetWindowAttribute fn = NULL;
+    static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        HMODULE mod = LoadLibraryW(L"dwmapi.dll");
+        if (mod) fn = (PFN_DwmGetWindowAttribute)GetProcAddress(mod, "DwmGetWindowAttribute");
+    }
+    if (!fn) return 0;
+    DWORD cloaked = 0;
+    return SUCCEEDED(fn(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;
+}
+
+static int is_capturable_window(HWND hwnd) {
+    if (!IsWindowVisible(hwnd)) return 0;
+    if (GetWindowTextLengthW(hwnd) <= 0) return 0;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW)) return 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) return 0;
+    if (is_window_cloaked(hwnd)) return 0;
+    return 1;
+}
+
+static void get_target_rect_even(HWND hwnd, int *out_w, int *out_h) {
+    RECT r = {0, 0, 0, 0};
+    if (IsIconic(hwnd)) {
+        WINDOWPLACEMENT wp;
+        memset(&wp, 0, sizeof(wp));
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) r = wp.rcNormalPosition;
+    } else {
+        GetWindowRect(hwnd, &r);
+    }
+    int w = (r.right - r.left) & ~1;
+    int h = (r.bottom - r.top) & ~1;
+    if (w < 2 || h < 2) { w = 1280; h = 720; }
+    *out_w = w;
+    *out_h = h;
+}
+
+static void sanitize_win_title(char *dst, size_t cap, const wchar_t *src) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL);
+    if (n <= 0) { dst[0] = '\0'; return; }
+    for (int i = 0; dst[i]; i++) {
+        if (dst[i] == '\t' || dst[i] == '\r' || dst[i] == '\n') dst[i] = ' ';
+    }
+}
+
+typedef struct {
+    uint8_t *dst;
+    size_t cap;
+    size_t used;
+} WinListCtx;
+
+static BOOL CALLBACK enum_list_cb(HWND hwnd, LPARAM lp) {
+    WinListCtx *ctx = (WinListCtx *)lp;
+    if (!is_capturable_window(hwnd)) return TRUE;
+    wchar_t wtitle[256] = {0};
+    if (GetWindowTextW(hwnd, wtitle, 256) <= 0) return TRUE;
+    char title[384];
+    sanitize_win_title(title, sizeof(title), wtitle);
+    int w = 0, h = 0;
+    get_target_rect_even(hwnd, &w, &h);
+    char line[512];
+    int ln = snprintf(line, sizeof(line), "0x%llX\t%dx%d\t%s\t%s\n",
+        (unsigned long long)(uintptr_t)hwnd, w, h, IsIconic(hwnd) ? "min" : "ok", title);
+    if (ln > 0 && ctx->used + (size_t)ln < ctx->cap) {
+        memcpy(ctx->dst + ctx->used, line, (size_t)ln);
+        ctx->used += (size_t)ln;
+        ctx->dst[ctx->used] = '\0';
+    }
+    return TRUE;
+}
+
+int32_t bd_win_list_windows(uint8_t *dst, size_t cap) {
+    if (!dst || cap < 2) return -1;
+    dst[0] = '\0';
+    WinListCtx ctx = { dst, cap, 0 };
+    EnumWindows(enum_list_cb, (LPARAM)&ctx);
+    return (int32_t)ctx.used;
+}
+
+typedef struct {
+    wchar_t query_lo[256];
+    HWND best;
+    int best_score;
+} WinFindCtx;
+
+static void to_lower_w(wchar_t *dst, size_t cap, const wchar_t *src) {
+    size_t i = 0;
+    for (; src[i] && i + 1 < cap; i++) {
+        wchar_t c = src[i];
+        dst[i] = (c >= L'A' && c <= L'Z') ? (wchar_t)(c + 32) : c;
+    }
+    dst[i] = L'\0';
+}
+
+static BOOL CALLBACK enum_find_cb(HWND hwnd, LPARAM lp) {
+    WinFindCtx *ctx = (WinFindCtx *)lp;
+    if (!is_capturable_window(hwnd)) return TRUE;
+    wchar_t wtitle[256] = {0};
+    if (GetWindowTextW(hwnd, wtitle, 256) <= 0) return TRUE;
+    wchar_t lo[256];
+    to_lower_w(lo, 256, wtitle);
+    int exact = (wcscmp(lo, ctx->query_lo) == 0);
+    if (!exact && !wcsstr(lo, ctx->query_lo)) return TRUE;
+    int score = (exact ? 2 : 0) + (IsIconic(hwnd) ? 0 : 1);
+    if (!ctx->best || score > ctx->best_score) {
+        ctx->best = hwnd;
+        ctx->best_score = score;
+    }
+    return TRUE;
+}
+
+static int parse_hwnd_str(const char *s, HWND *out) {
+    if (!s || !s[0]) return 0;
+    int hex = (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'));
+    const char *p = hex ? (s + 2) : s;
+    if (!*p) return 0;
+    unsigned long long val = 0;
+    for (; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c >= '0' && c <= '9') val = (hex ? val * 16u : val * 10u) + (unsigned)(c - '0');
+        else if (hex && c >= 'a' && c <= 'f') val = val * 16u + (unsigned)(c - 'a' + 10);
+        else if (hex && c >= 'A' && c <= 'F') val = val * 16u + (unsigned)(c - 'A' + 10);
+        else return 0;
+    }
+    HWND h = (HWND)(uintptr_t)val;
+    if (!IsWindow(h)) return 0;
+    *out = h;
+    return 1;
+}
+
+int32_t bd_win_set_window(const uint8_t *q, size_t q_len) {
+    if (!q || q_len == 0) {
+        g_target_hwnd = NULL;
+        g_target_w = 0;
+        g_target_h = 0;
+        g_win_prev_w = 0;
+        g_win_prev_h = 0;
+        g_target_min_logged = 0;
+        g_target_gone_logged = 0;
+        g_bd_win_frame_gen++;
+        return 0;
+    }
+    char qbuf[256];
+    size_t n = q_len < sizeof(qbuf) - 1 ? q_len : sizeof(qbuf) - 1;
+    memcpy(qbuf, q, n);
+    qbuf[n] = '\0';
+
+    HWND found = NULL;
+    if (!parse_hwnd_str(qbuf, &found)) {
+        wchar_t wq[256] = {0};
+        if (MultiByteToWideChar(CP_UTF8, 0, qbuf, -1, wq, 256) <= 1) return -1;
+        WinFindCtx fctx;
+        memset(&fctx, 0, sizeof(fctx));
+        to_lower_w(fctx.query_lo, 256, wq);
+        EnumWindows(enum_find_cb, (LPARAM)&fctx);
+        found = fctx.best;
+    }
+    if (!found) return -1;
+    g_target_hwnd = found;
+    get_target_rect_even(found, &g_target_w, &g_target_h);
+    g_win_prev_w = 0;
+    g_win_prev_h = 0;
+    g_target_min_logged = 0;
+    g_target_gone_logged = 0;
+    g_bd_win_frame_gen++;
+    wchar_t wtitle[256] = {0};
+    GetWindowTextW(found, wtitle, 256);
+    char title[384];
+    sanitize_win_title(title, sizeof(title), wtitle);
+    fprintf(stderr, "[blooddesk] Capturing window: 0x%llX (%dx%d) \"%s\"%s\n",
+        (unsigned long long)(uintptr_t)found, g_target_w, g_target_h, title,
+        IsIconic(found) ? " [minimized - restore behind another window to update]" : "");
+    return 1;
+}
 
 static BOOL CALLBACK enum_mon_cb(HMONITOR hmon, HDC hdc, LPRECT lprc, LPARAM data) {
     (void)hmon; (void)hdc; (void)data;
@@ -392,6 +597,7 @@ int32_t bd_win_dxgi_read_gpu(
     int32_t force_read
 ) {
     ensure_dpi_and_timer();
+    if (g_target_hwnd) return -1;
     if (!cb || !dxgi_try_init() || !g_gpu_copy) return -1;
 
     CURSORINFO ci;
@@ -461,6 +667,7 @@ int32_t bd_win_dxgi_read_gpu(
 
 // Returns >0 on success (bytes written), 0 if DXGI timed out on idle desktop (dst untouched!), <0 on fatal fallback.
 static int32_t dxgi_capture_rgba(uint8_t *dst, size_t dst_cap, uint32_t *out_w, uint32_t *out_h) {
+    if (g_target_hwnd) return -1;
     if (!dxgi_try_init()) return -1;
     size_t need = (size_t)g_dxgi_w * (size_t)g_dxgi_h * 4u;
     if (out_w) *out_w = (uint32_t)g_dxgi_w;
@@ -606,6 +813,7 @@ int32_t bd_win_dxgi_read_bgra(
     int32_t force_read
 ) {
     ensure_dpi_and_timer();
+    if (g_target_hwnd) return -1;
     if (!cb || !dxgi_try_init()) return -1;
 
     CURSORINFO ci;
@@ -728,6 +936,7 @@ int32_t bd_win_monitor_count(void) {
 }
 
 int32_t bd_win_set_monitor(int32_t idx) {
+    if (g_target_hwnd) return 0;
     ensure_dpi_and_timer();
     refresh_monitors();
     if (idx < 0 || idx >= g_mon_count) idx = 0;
@@ -743,6 +952,12 @@ int32_t bd_win_set_monitor(int32_t idx) {
 
 int32_t bd_win_screen_size(uint32_t *out_w, uint32_t *out_h) {
     ensure_dpi_and_timer();
+    if (g_target_hwnd) {
+        if (g_target_w < 2 || g_target_h < 2) get_target_rect_even(g_target_hwnd, &g_target_w, &g_target_h);
+        if (out_w) *out_w = (uint32_t)g_target_w;
+        if (out_h) *out_h = (uint32_t)g_target_h;
+        return 0;
+    }
     RECT mr;
     active_mon_rect(&mr);
     int w = mr.right - mr.left;
@@ -807,6 +1022,73 @@ int32_t bd_win_capture_rgba(uint8_t *dst, size_t dst_cap, uint32_t *out_w, uint3
     ensure_dpi_and_timer();
     sync_input_desktop();
 
+    if (g_target_hwnd) {
+        int ow = g_target_w, oh = g_target_h;
+        if (ow < 2 || oh < 2) return -1;
+        size_t need = (size_t)ow * (size_t)oh * 4u;
+        if (out_w) *out_w = (uint32_t)ow;
+        if (out_h) *out_h = (uint32_t)oh;
+        if (!dst || dst_cap < need) return -2;
+
+        if (!IsWindow(g_target_hwnd)) {
+            if (!g_target_gone_logged) {
+                g_target_gone_logged = 1;
+                fprintf(stderr, "[blooddesk] Target window was closed — holding last frame (desktop not shared).\n");
+            }
+            return 0;
+        }
+        if (IsIconic(g_target_hwnd)) {
+            if (!g_target_min_logged) {
+                g_target_min_logged = 1;
+                fprintf(stderr, "[blooddesk] Target window is minimized — restore it behind another window to resume live updates.\n");
+            }
+            return 0;
+        }
+        if (g_target_min_logged) {
+            g_target_min_logged = 0;
+            fprintf(stderr, "[blooddesk] Target window restored — resuming live updates.\n");
+        }
+        RECT wr;
+        if (!GetWindowRect(g_target_hwnd, &wr)) return 0;
+        int ww = (wr.right - wr.left) & ~1;
+        int wh = (wr.bottom - wr.top) & ~1;
+        if (ww < 2 || wh < 2) return 0;
+
+        HDC screen_dc = GetDC(NULL);
+        if (!screen_dc) return -3;
+        if (!ensure_dib(screen_dc, ww, wh)) { ReleaseDC(NULL, screen_dc); return -4; }
+        BOOL ok = PrintWindow(g_target_hwnd, g_mem_dc, PW_RENDERFULLCONTENT);
+        if (!ok) ok = PrintWindow(g_target_hwnd, g_mem_dc, 0);
+        ReleaseDC(NULL, screen_dc);
+        if (!ok) return 0;
+        g_dxgi_rgba_valid = 0;
+
+        const uint8_t *src = (const uint8_t *)g_bits;
+        size_t s_stride = (size_t)ww * 4u;
+        size_t d_stride = (size_t)ow * 4u;
+        int cw = ww < ow ? ww : ow;
+        int ch = wh < oh ? wh : oh;
+        if (ww != ow || wh != oh) memset(dst, 0, need);
+        for (int y = 0; y < ch; y++) {
+            swizzle_bgra_to_rgba_row(src + (size_t)y * s_stride, dst + (size_t)y * d_stride, cw);
+        }
+        if (g_win_prev_cap < need) {
+            uint8_t *np = (uint8_t *)realloc(g_win_prev, need);
+            if (np) { g_win_prev = np; g_win_prev_cap = need; g_win_prev_w = 0; }
+        }
+        if (g_win_prev && g_win_prev_w == (uint32_t)ow && g_win_prev_h == (uint32_t)oh &&
+            memcmp(g_win_prev, dst, need) == 0) {
+            return 0;
+        }
+        if (g_win_prev && g_win_prev_cap >= need) {
+            memcpy(g_win_prev, dst, need);
+            g_win_prev_w = (uint32_t)ow;
+            g_win_prev_h = (uint32_t)oh;
+        }
+        g_bd_win_frame_gen++;
+        return (int32_t)need;
+    }
+
     // Fast path: DXGI Desktop Duplication GPU capture (1-4 ms on 3440x1440, ~0 ms when unchanged).
     int32_t dxgi_rc = dxgi_capture_rgba(dst, dst_cap, out_w, out_h);
     if (dxgi_rc > 0) return dxgi_rc;
@@ -847,7 +1129,12 @@ int32_t bd_win_mouse_move(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     sync_input_desktop();
     if (w == 0 || h == 0) return -1;
     RECT mr;
-    active_mon_rect(&mr);
+    if (g_target_hwnd) {
+        if (!IsWindow(g_target_hwnd) || IsIconic(g_target_hwnd)) return -1;
+        if (!GetWindowRect(g_target_hwnd, &mr)) return -1;
+    } else {
+        active_mon_rect(&mr);
+    }
     int mw = mr.right - mr.left;
     int mh = mr.bottom - mr.top;
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);

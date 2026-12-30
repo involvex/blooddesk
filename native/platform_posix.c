@@ -421,6 +421,8 @@ int32_t bd_win_file_read_chunk(
 
 int32_t bd_win_monitor_count(void) { return 1; }
 int32_t bd_win_set_monitor(int32_t idx) { (void)idx; return 0; }
+int32_t bd_win_list_windows(uint8_t *dst, size_t cap) { (void)dst; (void)cap; return -1; }
+int32_t bd_win_set_window(const uint8_t *q, size_t q_len) { (void)q; (void)q_len; return -1; }
 int32_t bd_audio_start(void) { return -1; }
 int32_t bd_audio_read_adpcm(uint8_t *out, size_t out_cap) { (void)out; (void)out_cap; return 0; }
 void bd_audio_stop(void) {}
@@ -511,6 +513,8 @@ typedef unsigned long *(*fn_XGetKeyboardMapping)(Display *, unsigned char, int, 
 typedef int (*fn_XChangeKeyboardMapping)(Display *, int, int, unsigned long *, int);
 typedef Atom (*fn_XInternAtom)(Display *, const char *, int);
 typedef int (*fn_XCheckTypedEvent)(Display *, int, void *);
+typedef unsigned long (*fn_XkbKeycodeToKeysym)(Display *, unsigned char, int, int);
+typedef int (*fn_XQueryPointer)(Display *, Window, Window *, Window *, int *, int *, int *, int *, unsigned int *);
 typedef int (*fn_XTestFakeButtonEvent)(Display *, unsigned int, int, unsigned long);
 typedef int (*fn_XTestFakeKeyEvent)(Display *, unsigned int, int, unsigned long);
 typedef unsigned int (*fn_XKeysymToKeycode)(Display *, unsigned long);
@@ -544,6 +548,8 @@ static fn_XGetKeyboardMapping g_get_kmap = NULL;
 static fn_XChangeKeyboardMapping g_chg_kmap = NULL;
 static fn_XInternAtom g_intern_atom = NULL;
 static fn_XCheckTypedEvent g_check_typed = NULL;
+static fn_XQueryPointer g_query_ptr = NULL;
+static fn_XkbKeycodeToKeysym g_kc2ks = NULL;
 static fn_XKeysymToKeycode g_ks2kc = NULL;
 static fn_XTestFakeButtonEvent g_btn = NULL;
 static fn_XTestFakeKeyEvent g_key = NULL;
@@ -558,11 +564,14 @@ static int g_clip_self_ignore = 0;
 
 // X11 Unicode scratch-keycode + UTF-16 surrogate pair state
 static uint16_t g_x11_high_surr[2] = { 0u, 0u };
-static int g_uni_kc_searched = 0;
-static unsigned int g_uni_kc = 0u;
-static unsigned long g_uni_mapped_ks = 0UL;
-static unsigned int g_uni_down_kc = 0u;
-static uint32_t g_uni_down_cp = 0u;
+// Applications read the key map after the key event arrives, so a key code that was just used must keep its
+// symbol for a while. With one key code, fast text with accents arrives as repeated letters.
+#define BD_UNI_KEYS 16
+static int g_uni_n = -1; // -1 = unused key codes not searched yet
+static int g_uni_kc[BD_UNI_KEYS];
+static unsigned long g_uni_ks[BD_UNI_KEYS];
+static uint32_t g_uni_used[BD_UNI_KEYS];
+static uint32_t g_uni_tick = 0u;
 
 // Wheel 120-unit accumulators (shared X11 + uinput)
 static int32_t g_wheel_acc_x = 0;
@@ -709,6 +718,8 @@ static int ensure_x11(void) {
     g_chg_kmap = (fn_XChangeKeyboardMapping)dlsym(libx11, "XChangeKeyboardMapping");
     g_intern_atom = (fn_XInternAtom)dlsym(libx11, "XInternAtom");
     g_check_typed = (fn_XCheckTypedEvent)dlsym(libx11, "XCheckTypedEvent");
+    g_query_ptr = (fn_XQueryPointer)dlsym(libx11, "XQueryPointer");
+    g_kc2ks = (fn_XkbKeycodeToKeysym)dlsym(libx11, "XkbKeycodeToKeysym");
     g_ks2kc = (fn_XKeysymToKeycode)dlsym(libx11, "XKeysymToKeycode");
     if (!open_dpy || !def_scr || !root_win || !g_dw || !g_dh || !g_get_img) return 0;
     g_dpy = open_dpy(NULL);
@@ -862,6 +873,8 @@ static uint16_t vk_to_linux_key(uint16_t vk) {
         case 0x82: return KEY_F19; case 0x83: return KEY_F20; case 0x84: return KEY_F21;
         case 0x85: return KEY_F22; case 0x86: return KEY_F23; case 0x87: return KEY_F24;
         case 0x90: return KEY_NUMLOCK; case 0x91: return KEY_SCROLLLOCK;
+        case 0x0C: return KEY_KP5;
+        case 0xA6: return KEY_BACK; case 0xA7: return KEY_FORWARD; case 0xA8: return KEY_REFRESH; case 0xAC: return KEY_HOMEPAGE;
         case 0xAD: return KEY_MUTE; case 0xAE: return KEY_VOLUMEDOWN; case 0xAF: return KEY_VOLUMEUP;
         case 0xB0: return KEY_NEXTSONG; case 0xB1: return KEY_PREVIOUSSONG;
         case 0xB2: return KEY_STOPCD; case 0xB3: return KEY_PLAYPAUSE;
@@ -1116,6 +1129,11 @@ static unsigned long vk_to_keysym(uint16_t vk) {
         case 0x6F: return 0xFFAF; // KP_Divide
         case 0x90: return 0xFF7F; // Num_Lock
         case 0x91: return 0xFF14; // Scroll_Lock
+        case 0x0C: return 0xFF9D; // KP_Begin
+        case 0xA6: return 0x1008FF26; // XF86Back
+        case 0xA7: return 0x1008FF27; // XF86Forward
+        case 0xA8: return 0x1008FF29; // XF86Refresh
+        case 0xAC: return 0x1008FF18; // XF86HomePage
         case 0xAD: return 0x1008FF12; // XF86AudioMute
         case 0xAE: return 0x1008FF11; // XF86AudioLowerVolume
         case 0xAF: return 0x1008FF13; // XF86AudioRaiseVolume
@@ -1139,6 +1157,58 @@ static unsigned long vk_to_keysym(uint16_t vk) {
     }
 }
 
+static void spare_keys_release(void) {
+    if (!g_dpy || !g_chg_kmap || !g_xsync) return;
+    unsigned long none[2] = { 0UL, 0UL };
+    for (int i = 0; i < g_uni_n; i++) {
+        if (g_uni_ks[i] != 0UL) g_chg_kmap(g_dpy, g_uni_kc[i], 2, none, 1);
+    }
+    g_xsync(g_dpy, 0);
+}
+
+// Key code that gives ks with and without Shift. Takes the least recently used of the key codes the layout leaves empty.
+static unsigned int spare_keycode(unsigned long ks) {
+    if (g_uni_n < 0) {
+        g_uni_n = 0;
+        if (!g_disp_kcs || !g_get_kmap || !g_chg_kmap || !g_xfree || !g_xsync) return 0u;
+        int min_kc = 0, max_kc = 0, per = 0;
+        if (!g_disp_kcs(g_dpy, &min_kc, &max_kc) || min_kc < 8 || max_kc < min_kc || max_kc > 255) return 0u;
+        unsigned long *map = g_get_kmap(g_dpy, (unsigned char)min_kc, max_kc - min_kc + 1, &per);
+        if (!map) return 0u;
+        for (int kc = max_kc; per > 0 && kc >= min_kc && g_uni_n < BD_UNI_KEYS; kc--) {
+            const unsigned long *m = map + (kc - min_kc) * per;
+            // Also take back the codes of a host that was killed: one accented or Unicode letter with and without Shift.
+            int free_kc = per >= 2 && m[0] == m[1] &&
+                          (m[0] == 0UL || (m[0] >= 0xA1UL && m[0] <= 0xFFUL) || (m[0] >> 24) == 1UL);
+            for (int j = 2; free_kc && j < per; j++) free_kc = m[j] == 0UL || m[j] == m[0];
+            if (free_kc) { g_uni_ks[g_uni_n] = m[0]; g_uni_kc[g_uni_n++] = kc; }
+        }
+        g_xfree(map);
+        atexit(spare_keys_release);
+    }
+    if (g_uni_n == 0) return 0u;
+    int slot = 0;
+    for (int i = 0; i < g_uni_n; i++) {
+        if (g_uni_ks[i] == ks) { g_uni_used[i] = ++g_uni_tick; return (unsigned int)g_uni_kc[i]; }
+        if (g_uni_used[i] < g_uni_used[slot]) slot = i;
+    }
+    unsigned long syms[2] = { ks, ks };
+    g_x11_err_flag = 0;
+    g_chg_kmap(g_dpy, g_uni_kc[slot], 2, syms, 1);
+    g_xsync(g_dpy, 0);
+    if (g_x11_err_flag) return 0u;
+    g_uni_ks[slot] = ks;
+    g_uni_used[slot] = ++g_uni_tick;
+    return (unsigned int)g_uni_kc[slot];
+}
+
+// Modifier state of the PC (1 Shift, 2 Caps Lock, 16 Num Lock, 0x6000 layout group), all bits set if unknown.
+static unsigned int x11_mods(void) {
+    Window a = 0, b = 0; int x = 0; unsigned int mask = 0u;
+    if (!g_query_ptr || !g_query_ptr(g_dpy, g_root, &a, &b, &x, &x, &x, &x, &mask)) return ~0u;
+    return mask;
+}
+
 int32_t bd_win_key_event(uint16_t vk, uint8_t down) {
     if (is_wayland_session() && bd_portal_is_active()) {
         uint16_t lk = vk_to_linux_key(vk);
@@ -1151,74 +1221,35 @@ int32_t bd_win_key_event(uint16_t vk, uint8_t down) {
     if (!ensure_x11() || !g_key || !g_ks2kc || !g_flush) return -1;
     unsigned long ks = vk_to_keysym(vk);
     if (ks == 0) return -1;
-    unsigned int kc = g_ks2kc(g_dpy, ks);
+    // The viewer already decided that these are digits, so they must not depend on Num Lock here.
+    static uint8_t kp_spare[11];
+    int kp = (vk >= 0x60 && vk <= 0x69) ? vk - 0x60 : (vk == 0x6E ? 10 : -1);
+    if (kp >= 0 && down) kp_spare[kp] = (uint8_t)((x11_mods() & 16u) == 0u);
+    unsigned int kc = (kp >= 0 && kp_spare[kp]) ? 0u : g_ks2kc(g_dpy, ks);
+    if (kc == 0u) kc = spare_keycode(ks);
     if (kc == 0) return -1;
     g_key(g_dpy, kc, down ? 1 : 0, 0);
     g_flush(g_dpy);
     return 0;
 }
 
-static unsigned int ensure_uni_keycode(void) {
-    if (g_uni_kc_searched) return g_uni_kc;
-    g_uni_kc_searched = 1;
-    if (!g_disp_kcs || !g_get_kmap || !g_chg_kmap || !g_xfree) return 0u;
-    int min_kc = 0, max_kc = 0;
-    if (!g_disp_kcs(g_dpy, &min_kc, &max_kc) || min_kc < 8 || max_kc < min_kc || max_kc > 255) return 0u;
-    int ksyms_per_kc = 0;
-    unsigned long *map = g_get_kmap(g_dpy, (unsigned char)min_kc, max_kc - min_kc + 1, &ksyms_per_kc);
-    if (!map || ksyms_per_kc <= 0) {
-        if (map) g_xfree(map);
-        return 0u;
-    }
-    for (int kc = max_kc; kc >= min_kc; kc--) {
-        int idx = (kc - min_kc) * ksyms_per_kc;
-        int empty = 1;
-        for (int j = 0; j < ksyms_per_kc; j++) {
-            if (map[idx + j] != 0UL) { empty = 0; break; }
-        }
-        if (empty) {
-            g_uni_kc = (unsigned int)kc;
-            break;
-        }
-    }
-    g_xfree(map);
-    return g_uni_kc;
-}
-
 static int32_t x11_send_uni_cp(uint32_t cp, uint8_t down) {
     if (cp < 0x20u || (cp >= 0x7Fu && cp < 0xA0u)) return -1;
     if (!ensure_x11() || !g_key || !g_flush) return -1;
     unsigned long ks = (cp <= 0xFFu) ? (unsigned long)cp : (0x01000000UL | (unsigned long)cp);
+    // The layout's own key is used only when it gives this symbol as it is: no Shift, Caps Lock, AltGr or second layout.
+    static uint32_t down_cp = 0u;
+    static unsigned int down_kc = 0u;
     unsigned int kc = 0u;
-    if (!down && g_uni_down_kc != 0u && g_uni_down_cp == cp) {
-        kc = g_uni_down_kc;
-        g_uni_down_kc = 0u;
-        g_uni_down_cp = 0u;
+    if (!down && down_kc != 0u && down_cp == cp) {
+        kc = down_kc;
+        down_kc = 0u;
     } else {
-        kc = ensure_uni_keycode();
-        if (kc != 0u && g_chg_kmap) {
-            if (g_uni_down_kc == kc && g_uni_down_cp != cp) {
-                g_key(g_dpy, kc, 0, 0);
-                g_uni_down_kc = 0u;
-                g_uni_down_cp = 0u;
-            }
-            if (g_uni_mapped_ks != ks) {
-                // Map both unshifted and shifted slots to ks so Shift state never corrupts the symbol.
-                unsigned long syms[2] = { ks, ks };
-                g_x11_err_flag = 0;
-                g_chg_kmap(g_dpy, (int)kc, 2, syms, 1);
-                if (g_xsync) g_xsync(g_dpy, 0);
-                else g_flush(g_dpy);
-                if (g_x11_err_flag) return -1;
-                g_uni_mapped_ks = ks;
-            }
-            if (down) {
-                g_uni_down_kc = kc;
-                g_uni_down_cp = cp;
-            }
-        } else {
-            kc = g_ks2kc ? g_ks2kc(g_dpy, ks) : 0u;
-        }
+        unsigned int own = g_ks2kc ? g_ks2kc(g_dpy, ks) : 0u;
+        if (own != 0u && g_kc2ks && g_kc2ks(g_dpy, (unsigned char)own, 0, 0) == ks && (x11_mods() & 0x60EFu) == 0u) kc = own;
+        if (kc == 0u) kc = spare_keycode(ks);
+        if (kc == 0u) kc = own;
+        if (down) { down_cp = cp; down_kc = kc; }
     }
     if (kc == 0u) return -1;
     g_key(g_dpy, kc, down ? 1 : 0, 0);
@@ -1683,7 +1714,8 @@ int32_t bd_h264_encode_rgba(
     int need_restart = 0;
     uint32_t new_br = g_ff_bitrate_bps;
     // CLI ffmpeg cannot force an IDR mid-stream; restart with rate limits for PLI or big bitrate shifts.
-    if (force_key != 0 && g_ff_frames_sent > 0u &&
+    // A process without output yet starts with an IDR anyway; restarting it would never end on a slow start.
+    if (force_key != 0 && g_ff_frames_emitted > 0u &&
         now_ms >= g_ff_last_start_ms && (now_ms - g_ff_last_start_ms) >= 500u) {
         need_restart = 1;
         if (bitrate_bps >= 1000u) new_br = bitrate_bps;
@@ -1740,7 +1772,8 @@ int32_t bd_h264_encode_rgba(
         size_t written = 0u;
         int out_eof = 0;
         int pipe_err = 0;
-        uint64_t deadline_ms = ff_now_ms() + 200u;
+        // ffmpeg can need more than 200 ms before it reads the first frame.
+        uint64_t deadline_ms = ff_now_ms() + (g_ff_frames_sent == 0u ? 2000u : 200u);
 
         while (written < frame_bytes) {
             struct pollfd pfds[2];

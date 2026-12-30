@@ -674,6 +674,7 @@ pub struct HostConfig {
     pub public_host: str
     pub relay_addr: str
     pub relay_key: str
+    pub window_target: str
     pub gui_ipc: bool
     pub allow_hdr: bool
     pub view_only: bool
@@ -901,6 +902,14 @@ pub fn run_host(cfg: HostConfig) needs {
     let public_host = cfg.public_host
     let relay_addr = cfg.relay_addr
     let relay_key = cfg.relay_key
+    let window_target = cfg.window_target
+    if !window_target.is_empty() {
+        let wrc = blooddesk.platform.DeskPlatform.set_window(window_target)
+        if wrc < 0 {
+            std.sys.Stdio.eprintln("[blooddesk] window '$window_target' not found (run 'blooddesk windows' to list open windows; Windows-only)")
+            fail blooddesk.platform.PlatformError.CaptureFailed { code: wrc }
+        }
+    }
     let gui_ipc = cfg.gui_ipc
     let allow_hdr = cfg.allow_hdr
     let view_only = cfg.view_only
@@ -3348,7 +3357,7 @@ priv fn serve_ws_session(
                 let hflags = f1
                 if n_bytes == -99 {
                     let cap_fb = try blooddesk.platform.DeskPlatform.capture_rgba(mut fb)
-                    if cap_fb is .Ok(_) {
+                    if cap_fb is .Ok(csz) && (csz.width > 0 || want_key) {
                         let (n2, f2) = blooddesk.platform.DeskPlatform.h264_encode_rgba(
                             fb.view_of(),
                             full_w,
@@ -3418,7 +3427,7 @@ priv fn serve_ws_session(
                 }
             } else {
                 let cap_res = try blooddesk.platform.DeskPlatform.capture_rgba(mut fb)
-                if cap_res is .Ok(_) {
+                if cap_res is .Ok(csz) && csz.width > 0 {
                     tile_payload.clear()
                     if quality == 0 {
                         // Lazy TileEncoder allocation: 0 bytes used unless Lossless RAW mode is selected.
