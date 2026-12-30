@@ -89,4 +89,8 @@ test "http header lookup and embedded viewer html" {
     assert html.contains("Text too large (max 1 MB)")
     assert !html.contains("sendPacket(24, new TextEncoder()")
     assert viewer_manifest().contains("\"name\":\"BloodDesk\"")
+    // Phone-width CSS hides .hide-sm; the monitor cycle button must stay reachable.
+    assert html.contains("<button class=\"btn\" id=\"monBtn\"")
+    assert html.contains("sendPacket(27, new Uint8Array([255]))")
+    assert html.contains("unlockMonBtn")
 }
